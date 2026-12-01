@@ -10,6 +10,10 @@ import {
   Sparkles,
   ChevronDown,
   ChevronUp,
+  Copy,
+  Loader2,
+  X,
+  Info,
 } from 'lucide-react'
 import { formatRupiah, formatMonthYear } from '../utils/formatters'
 import { getCategoryMeta, isCategoryMatch } from '../utils/categories'
@@ -21,6 +25,10 @@ export default function BudgetDashboard({
   onOpenAddBudget,
   onEditBudget,
   onQuickSeedBudgets,
+  onCopyPrevBudgets,
+  copyingBudgets,
+  budgetNotice,
+  onDismissBudgetNotice,
 }) {
   // State untuk Expand / Collapse Rincian Kategori (default collapsed agar tidak perlu scroll jauh)
   const [isExpanded, setIsExpanded] = useState(() => {
@@ -129,14 +137,82 @@ export default function BudgetDashboard({
           </div>
         </div>
 
-        <button
-          onClick={onOpenAddBudget}
-          className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/80 rounded-xl text-xs font-bold transition cursor-pointer self-start sm:self-auto"
-        >
-          <PlusCircle className="w-4 h-4 text-emerald-600" />
-          <span>Tambah Anggaran Kategori</span>
-        </button>
+        <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
+          {onCopyPrevBudgets && (
+            <button
+              onClick={onCopyPrevBudgets}
+              disabled={copyingBudgets}
+              title="Salin kategori & nominal anggaran dari bulan sebelumnya yang belum ada di bulan ini"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-50"
+            >
+              {copyingBudgets ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-500" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 text-slate-500" />
+              )}
+              <span>{copyingBudgets ? 'Menyalin...' : 'Salin Bulan Lalu'}</span>
+            </button>
+          )}
+
+          <button
+            onClick={onOpenAddBudget}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200/80 rounded-xl text-xs font-bold transition cursor-pointer"
+          >
+            <PlusCircle className="w-4 h-4 text-emerald-600" />
+            <span>Tambah Anggaran Kategori</span>
+          </button>
+        </div>
       </div>
+
+      {/* Notifikasi Salin Anggaran (Auto Carry-Over / Manual) */}
+      {budgetNotice && (
+        <div
+          className={`mt-4 p-3.5 rounded-2xl border flex items-start justify-between gap-3 text-xs ${
+            budgetNotice.type === 'info'
+              ? 'bg-slate-50 border-slate-200 text-slate-700'
+              : 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {budgetNotice.type === 'info' ? (
+              <Info className="w-4 h-4 text-slate-500 flex-shrink-0 mt-0.5" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
+            )}
+            <div>
+              {budgetNotice.type === 'auto' && (
+                <span>
+                  <strong>Anggaran otomatis dilanjutkan!</strong> Sebanyak{' '}
+                  <strong>{budgetNotice.count} kategori</strong> anggaran disalin dari periode{' '}
+                  <strong>{formatMonthYear(budgetNotice.sourceMonth)}</strong>. Anda dapat mengubah
+                  atau menghapus kategori kapan saja.
+                </span>
+              )}
+              {budgetNotice.type === 'manual' && (
+                <span>
+                  Berhasil menyalin <strong>{budgetNotice.count} kategori</strong> anggaran dari{' '}
+                  <strong>
+                    {budgetNotice.sourceMonth?.includes('-')
+                      ? formatMonthYear(budgetNotice.sourceMonth)
+                      : budgetNotice.sourceMonth}
+                  </strong>
+                  .
+                </span>
+              )}
+              {budgetNotice.type === 'info' && <span>{budgetNotice.message}</span>}
+            </div>
+          </div>
+          {onDismissBudgetNotice && (
+            <button
+              onClick={onDismissBudgetNotice}
+              aria-label="Tutup notifikasi"
+              className="text-slate-400 hover:text-slate-600 transition cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      )}
 
       {budgets.length === 0 ? (
         /* Empty State */
@@ -149,15 +225,29 @@ export default function BudgetDashboard({
               Belum Ada Anggaran untuk {formatMonthYear(selectedMonth)}
             </h3>
             <p className="text-xs text-slate-400 mt-1">
-              Buat penjatahan kategori (misal: Belanja Bulanan, Transportasi, Makan) agar bot Telegram dapat memantau sisa kuota belanja Anda secara otomatis.
+              Buat penjatahan kategori (misal: Belanja Bulanan, Transportasi, Makan) atau salin langsung dari bulan sebelumnya agar bot Telegram dapat memantau sisa kuota belanja Anda.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+            {onCopyPrevBudgets && (
+              <button
+                onClick={onCopyPrevBudgets}
+                disabled={copyingBudgets}
+                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-md shadow-emerald-600/20 transition cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {copyingBudgets ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copyingBudgets ? 'Menyalin...' : 'Salin Anggaran Bulan Lalu'}</span>
+              </button>
+            )}
             <button
               onClick={onOpenAddBudget}
-              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-md shadow-emerald-600/20 transition cursor-pointer"
+              className="px-4 py-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold rounded-xl transition cursor-pointer"
             >
-              + Buat Anggaran Pertama
+              + Buat Anggaran Baru
             </button>
             {onQuickSeedBudgets && (
               <button

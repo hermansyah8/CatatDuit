@@ -201,6 +201,69 @@ function parsePesanKeuangan(text, availableCategories = []) {
 }
 
 // ==============================================================================
+// HELPER: AUTO CARRY-OVER ANGGARAN BULAN SEBELUMNYA JIKA BULAN BARU KOSONG
+// ==============================================================================
+async function ensureMonthlyBudgets(supabase, userId, yearMonth) {
+  const { data: currentBudgets } = await supabase
+    .from('category_budgets')
+    .select('category, amount')
+    .eq('user_id', userId)
+    .eq('year_month', yearMonth)
+
+  if (currentBudgets && currentBudgets.length > 0) {
+    return { budgets: currentBudgets, carriedFrom: null }
+  }
+
+  const { data: latestPrevRows } = await supabase
+    .from('category_budgets')
+    .select('year_month')
+    .eq('user_id', userId)
+    .lt('year_month', yearMonth)
+    .order('year_month', { ascending: false })
+    .limit(1)
+
+  const prevMonth = latestPrevRows?.[0]?.year_month
+  if (!prevMonth) {
+    return { budgets: [], carriedFrom: null }
+  }
+
+  const { data: prevBudgets } = await supabase
+    .from('category_budgets')
+    .select('category, amount')
+    .eq('user_id', userId)
+    .eq('year_month', prevMonth)
+
+  if (!prevBudgets || prevBudgets.length === 0) {
+    return { budgets: [], carriedFrom: null }
+  }
+
+  const rowsToInsert = prevBudgets.map((b) => ({
+    user_id: userId,
+    category: b.category,
+    amount: b.amount,
+    year_month: yearMonth,
+  }))
+
+  await supabase
+    .from('category_budgets')
+    .upsert(rowsToInsert, {
+      onConflict: 'user_id, category, year_month',
+      ignoreDuplicates: true,
+    })
+
+  const { data: refreshed } = await supabase
+    .from('category_budgets')
+    .select('category, amount')
+    .eq('user_id', userId)
+    .eq('year_month', yearMonth)
+
+  return {
+    budgets: refreshed && refreshed.length > 0 ? refreshed : prevBudgets,
+    carriedFrom: prevMonth,
+  }
+}
+
+// ==============================================================================
 // LOGIKA PEMROSESAN PESAN TELEGRAM
 // ==============================================================================
 async function handleTelegramMessage(bot, supabase, msg) {
@@ -406,14 +469,10 @@ async function handleTelegramMessage(bot, supabase, msg) {
     }
   }
 
-  // Ambil waktu Jakarta & daftar kategori anggaran aktif milik user pada bulan ini
+  // Ambil waktu Jakarta & daftar kategori anggaran aktif milik user pada bulan ini (auto carry-over jika bulan baru masih kosong)
   const { today, yearMonth } = getJakartaDateTime()
 
-  const { data: userBudgets } = await supabase
-    .from('category_budgets')
-    .select('category, amount')
-    .eq('user_id', userId)
-    .eq('year_month', yearMonth)
+  const { budgets: userBudgets, carriedFrom } = await ensureMonthlyBudgets(supabase, userId, yearMonth)
 
   const activeCategories = (userBudgets || []).map((b) => b.category)
 
@@ -503,6 +562,10 @@ async function handleTelegramMessage(bot, supabase, msg) {
     }
   }
 
+  const carryOverNote = carriedFrom
+    ? `\n♻️ _Anggaran bulan ${yearMonth} otomatis disalin dari periode ${carriedFrom}._`
+    : ''
+
   const balasan =
 `✅ *Transaksi Berhasil Dicatat!*
 ━━━━━━━━━━━━━━━━━━
@@ -512,7 +575,7 @@ async function handleTelegramMessage(bot, supabase, msg) {
 📌 *Tipe:* ${tx.type === 'income' ? 'Pemasukan (+)' : 'Pengeluaran (-)'}
 📅 *Tanggal:* ${today}
 ✈️ *Sumber:* Telegram
-${budgetInfoText}
+${budgetInfoText}${carryOverNote}
 
 _Buka website untuk melihat rincian riwayat & grafik keuangan._`
 

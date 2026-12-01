@@ -482,4 +482,73 @@ const fileNameTest = `Laporan_Catat_Duit_${getMonthNameIndo('2026-10')}_2026.pdf
 assert.strictEqual(fileNameTest, 'Laporan_Catat_Duit_Oktober_2026.pdf')
 console.log(`  ✅ 14.4 Lolos: Format nama file sesuai ketentuan: "${fileNameTest}"`)
 
-console.log('\n🎉 SELURUH 14 SKENARIO PENGUJIAN BERHASIL LOLOS 100%!\n')
+// SKENARIO 15: Auto Carry-Over & Salin Anggaran Bulan Sebelumnya
+console.log('\n▶ Uji Skenario 15: Salin / Auto Carry-Over Anggaran Bulan Sebelumnya')
+
+function carryOverBudgets(userId, targetMonth) {
+  const existingTarget = state.budgets.filter(
+    (b) => b.user_id === userId && b.year_month === targetMonth
+  )
+  const prevMonths = state.budgets
+    .filter((b) => b.user_id === userId && b.year_month < targetMonth)
+    .map((b) => b.year_month)
+    .sort()
+    .reverse()
+
+  const sourceMonth = prevMonths[0]
+  if (!sourceMonth) return { copiedCount: 0, sourceMonth: null }
+
+  const prevBudgets = state.budgets.filter(
+    (b) => b.user_id === userId && b.year_month === sourceMonth
+  )
+  const existingSet = new Set(existingTarget.map((b) => b.category.trim().toLowerCase()))
+
+  const toCopy = prevBudgets.filter((b) => !existingSet.has(b.category.trim().toLowerCase()))
+  for (const item of toCopy) {
+    state.budgets.push({
+      id: `b-copy-${Date.now()}-${Math.random()}`,
+      user_id: userId,
+      category: item.category,
+      year_month: targetMonth,
+      amount: item.amount,
+    })
+  }
+  return { copiedCount: toCopy.length, sourceMonth }
+}
+
+// 15.1. Bulan 2026-12 awalnya kosong untuk User A, ambil dari 2026-11 (yang punya Belanja Bulanan Rp600.000)
+const decInitial = state.budgets.filter((b) => b.user_id === 'user-a-111' && b.year_month === '2026-12')
+assert.strictEqual(decInitial.length, 0)
+const carryDec = carryOverBudgets('user-a-111', '2026-12')
+assert.strictEqual(carryDec.sourceMonth, '2026-11')
+assert.strictEqual(carryDec.copiedCount, 1)
+const decAfter = state.budgets.filter((b) => b.user_id === 'user-a-111' && b.year_month === '2026-12')
+assert.strictEqual(decAfter[0].category, 'Belanja Bulanan')
+assert.strictEqual(decAfter[0].amount, 600000)
+console.log('  ✅ 15.1 Lolos: Anggaran 2026-12 otomatis tersalin dari bulan terakhir sebelumnya (2026-11).')
+
+// 15.2. Jika di bulan target sudah ada kategori dengan nominal baru, tidak tertimpa saat salin ulang
+state.budgets.push({
+  id: 'b-jan-belanja',
+  user_id: 'user-a-111',
+  category: 'Belanja Bulanan',
+  year_month: '2027-01',
+  amount: 750000,
+})
+// Tambahkan kategori baru di 2026-12 untuk diuji penyalinan parsial ke 2027-01
+state.budgets.push({
+  id: 'b-dec-wifi',
+  user_id: 'user-a-111',
+  category: 'Wifi',
+  year_month: '2026-12',
+  amount: 195000,
+})
+const carryJan = carryOverBudgets('user-a-111', '2027-01')
+assert.strictEqual(carryJan.copiedCount, 1) // Hanya Wifi yang tersalin, Belanja Bulanan tidak tertimpa
+const janBelanja = state.budgets.find(
+  (b) => b.user_id === 'user-a-111' && b.year_month === '2027-01' && b.category === 'Belanja Bulanan'
+)
+assert.strictEqual(janBelanja.amount, 750000)
+console.log('  ✅ 15.2 Lolos: Salin anggaran hanya menambahkan kategori yang belum ada tanpa menimpa nominal yang sudah diubah.')
+
+console.log('\n🎉 SELURUH 15 SKENARIO PENGUJIAN BERHASIL LOLOS 100%!\n')

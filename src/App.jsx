@@ -37,6 +37,8 @@ export default function App() {
   const [budgets, setBudgets] = useState([])
   const [isBudgetModalOpen, setIsBudgetModalOpen] = useState(false)
   const [editingBudget, setEditingBudget] = useState(null)
+  const [copyingBudgets, setCopyingBudgets] = useState(false)
+  const [budgetNotice, setBudgetNotice] = useState(null)
 
   // State Integrasi Telegram
   const [isTelegramModalOpen, setIsTelegramModalOpen] = useState(false)
@@ -95,10 +97,79 @@ export default function App() {
     }
   }, [user, isDemoMode])
 
-  // 3. Mengambil data anggaran bulanan dari tabel 'category_budgets'
+  // Helper kunci localStorage agar penghapusan seluruh anggaran di bulan tertentu tidak langsung ter-auto-copy ulang
+  const getSkipAutoCarryKey = useCallback(
+    (month) => (user ? `catatduit_skip_autocarry_${user.id}_${month}` : null),
+    [user]
+  )
+
+  // Helper: Salin anggaran dari bulan terakhir sebelumnya ke targetMonth (tanpa menimpa kategori yang sudah ada)
+  const copyBudgetsFromPreviousMonth = useCallback(
+    async (targetMonth, currentExistingBudgets = []) => {
+      if (!user || !supabase) return { copiedCount: 0, sourceMonth: null }
+
+      const { data: latestPrevRows, error: prevFindError } = await supabase
+        .from('category_budgets')
+        .select('year_month')
+        .eq('user_id', user.id)
+        .lt('year_month', targetMonth)
+        .order('year_month', { ascending: false })
+        .limit(1)
+
+      if (prevFindError) throw prevFindError
+
+      const sourceMonth = latestPrevRows?.[0]?.year_month
+      if (!sourceMonth) {
+        return { copiedCount: 0, sourceMonth: null, reason: 'no_previous' }
+      }
+
+      const { data: prevBudgets, error: prevFetchError } = await supabase
+        .from('category_budgets')
+        .select('category, amount')
+        .eq('user_id', user.id)
+        .eq('year_month', sourceMonth)
+
+      if (prevFetchError) throw prevFetchError
+      if (!prevBudgets || prevBudgets.length === 0) {
+        return { copiedCount: 0, sourceMonth: null, reason: 'no_previous' }
+      }
+
+      const existingSet = new Set(
+        currentExistingBudgets.map((b) => (b.category || '').trim().toLowerCase())
+      )
+
+      const rowsToInsert = prevBudgets
+        .filter((b) => !existingSet.has((b.category || '').trim().toLowerCase()))
+        .map((b) => ({
+          user_id: user.id,
+          category: b.category,
+          amount: b.amount,
+          year_month: targetMonth,
+        }))
+
+      if (rowsToInsert.length === 0) {
+        return { copiedCount: 0, sourceMonth, reason: 'already_exists' }
+      }
+
+      const { error: upsertError } = await supabase
+        .from('category_budgets')
+        .upsert(rowsToInsert, {
+          onConflict: 'user_id, category, year_month',
+          ignoreDuplicates: true,
+        })
+
+      if (upsertError) throw upsertError
+
+      return { copiedCount: rowsToInsert.length, sourceMonth, reason: 'copied' }
+    },
+    [user]
+  )
+
+  // 3. Mengambil data anggaran bulanan dari tabel 'category_budgets' (termasuk Auto Carry-Over bulan baru)
   const fetchBudgets = useCallback(async () => {
     if (!user || !supabase || isDemoMode) return
 
+    setBudgetNotice(null)
     try {
       const { data, error } = await supabase
         .from('category_budgets')
@@ -109,12 +180,46 @@ export default function App() {
 
       if (error && !error.message.includes('relation "public.category_budgets" does not exist')) {
         console.error('Error fetching budgets:', error)
+        setBudgets(data || [])
+        return
       }
+
+      // Jika bulan berjalan / mendatang masih kosong anggaran, otomatis salin dari bulan sebelumnya
+      if ((!data || data.length === 0) && selectedMonth >= getCurrentYearMonth()) {
+        const skipKey = getSkipAutoCarryKey(selectedMonth)
+        let isSkipped = false
+        try {
+          isSkipped = skipKey && localStorage.getItem(skipKey) === 'true'
+        } catch {
+          isSkipped = false
+        }
+
+        if (!isSkipped) {
+          const carryResult = await copyBudgetsFromPreviousMonth(selectedMonth, [])
+          if (carryResult.copiedCount > 0) {
+            const { data: refreshed } = await supabase
+              .from('category_budgets')
+              .select('*')
+              .eq('user_id', user.id)
+              .eq('year_month', selectedMonth)
+              .order('amount', { ascending: false })
+
+            setBudgets(refreshed || [])
+            setBudgetNotice({
+              type: 'auto',
+              sourceMonth: carryResult.sourceMonth,
+              count: carryResult.copiedCount,
+            })
+            return
+          }
+        }
+      }
+
       setBudgets(data || [])
     } catch (err) {
       console.warn('Budgets fetch error:', err.message)
     }
-  }, [user, selectedMonth, isDemoMode])
+  }, [user, selectedMonth, isDemoMode, getSkipAutoCarryKey, copyBudgetsFromPreviousMonth])
 
   // 4. Memeriksa apakah user sudah menghubungkan Telegram
   const fetchTelegramBinding = useCallback(async () => {
@@ -309,6 +414,13 @@ export default function App() {
 
       if (error) throw error
     } else {
+      const skipKey = getSkipAutoCarryKey(budgetData.year_month)
+      try {
+        if (skipKey) localStorage.removeItem(skipKey)
+      } catch {
+        // ignore
+      }
+
       const { error } = await supabase.from('category_budgets').insert([
         {
           user_id: user.id,
@@ -336,7 +448,91 @@ export default function App() {
     const { error } = await supabase.from('category_budgets').delete().eq('id', budgetId)
     if (error) throw error
 
+    if (budgets.length <= 1) {
+      const skipKey = getSkipAutoCarryKey(selectedMonth)
+      try {
+        if (skipKey) localStorage.setItem(skipKey, 'true')
+      } catch {
+        // ignore
+      }
+    }
+
     setBudgets((prev) => prev.filter((b) => b.id !== budgetId))
+  }
+
+  // 9b. Salin Anggaran dari Bulan Sebelumnya Secara Manual
+  const handleCopyPrevBudgets = async () => {
+    if (isDemoMode) {
+      const demoTemplates = [
+        { category: 'Belanja', amount: 600000 },
+        { category: 'Transportasi', amount: 300000 },
+        { category: 'Makanan', amount: 900000 },
+        { category: 'Hiburan', amount: 200000 },
+      ]
+      const existingSet = new Set(budgets.map((b) => (b.category || '').toLowerCase()))
+      const missing = demoTemplates
+        .filter((t) => !existingSet.has(t.category.toLowerCase()))
+        .map((t, idx) => ({
+          id: 'demo-b-copy-' + Date.now() + '-' + idx,
+          category: t.category,
+          amount: t.amount,
+          year_month: selectedMonth,
+        }))
+      if (missing.length > 0) {
+        setBudgets((prev) => [...prev, ...missing])
+        setBudgetNotice({ type: 'manual', sourceMonth: 'bulan sebelumnya', count: missing.length })
+      } else {
+        setBudgetNotice({
+          type: 'info',
+          message: 'Semua kategori anggaran bulan sebelumnya sudah ada di bulan ini.',
+        })
+      }
+      return
+    }
+
+    if (!user || !supabase) return
+
+    setCopyingBudgets(true)
+    try {
+      const skipKey = getSkipAutoCarryKey(selectedMonth)
+      try {
+        if (skipKey) localStorage.removeItem(skipKey)
+      } catch {
+        // ignore
+      }
+
+      const result = await copyBudgetsFromPreviousMonth(selectedMonth, budgets)
+      if (result.copiedCount > 0) {
+        const { data: refreshed } = await supabase
+          .from('category_budgets')
+          .select('*')
+          .eq('user_id', user.id)
+          .eq('year_month', selectedMonth)
+          .order('amount', { ascending: false })
+
+        setBudgets(refreshed || [])
+        setBudgetNotice({
+          type: 'manual',
+          sourceMonth: result.sourceMonth,
+          count: result.copiedCount,
+        })
+      } else if (result.reason === 'already_exists') {
+        setBudgetNotice({
+          type: 'info',
+          sourceMonth: result.sourceMonth,
+          message: 'Semua kategori dari periode sebelumnya sudah ada di bulan ini.',
+        })
+      } else {
+        setBudgetNotice({
+          type: 'info',
+          message: 'Belum ditemukan data anggaran di bulan-bulan sebelumnya untuk disalin.',
+        })
+      }
+    } catch (err) {
+      alert('Gagal menyalin anggaran bulan lalu: ' + err.message)
+    } finally {
+      setCopyingBudgets(false)
+    }
   }
 
   // 10. Paket Contoh Anggaran Otomatis (Belanja Bulanan, Transportasi, Makan, Hiburan)
@@ -498,7 +694,7 @@ export default function App() {
   if (!isSupabaseConfigured && !isDemoMode) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col">
-        <Navbar user={null} onLogout={() => {}} />
+        <Navbar user={null} onLogout={() => { }} />
         <main className="flex-1 max-w-5xl mx-auto w-full px-4 sm:px-6 py-6">
           <ConfigNotice onTryDemo={handleStartDemoMode} />
         </main>
@@ -522,7 +718,7 @@ export default function App() {
   if (!user && !isDemoMode) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col">
-        <Navbar user={null} onLogout={() => {}} />
+        <Navbar user={null} onLogout={() => { }} />
         <main className="flex-1 max-w-5xl mx-auto w-full px-4 sm:px-6">
           <AuthModal onAuthSuccess={(loggedInUser) => setUser(loggedInUser)} />
         </main>
@@ -662,6 +858,10 @@ export default function App() {
             setIsBudgetModalOpen(true)
           }}
           onQuickSeedBudgets={handleQuickSeedBudgets}
+          onCopyPrevBudgets={handleCopyPrevBudgets}
+          copyingBudgets={copyingBudgets}
+          budgetNotice={budgetNotice}
+          onDismissBudgetNotice={() => setBudgetNotice(null)}
         />
 
         {/* 3. Grafik Pengeluaran per Kategori */}
